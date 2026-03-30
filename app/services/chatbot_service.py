@@ -16,7 +16,7 @@ except:
 
 
 class ChatbotService:
-    """Handle AI-powered farming advice via OpenAI or Ollama"""
+    """Handle AI-powered farming advice via Ollama (free/no-key)"""
     
     def __init__(self):
         self.model = "gpt-3.5-turbo"
@@ -27,10 +27,8 @@ class ChatbotService:
         
         if self.use_ollama:
             logger.info("✓ Using LOCAL Ollama AI (completely FREE!)")
-        elif HAS_OPENAI:
-            logger.info("✓ Using OpenAI API")
         else:
-            logger.warning("⚠️ No AI configured. Using basic responses.")
+            logger.warning("⚠️ Ollama not available. Using basic responses (no API keys).")
     
     def _check_ollama(self) -> bool:
         """Check if Ollama is running"""
@@ -66,12 +64,7 @@ class ChatbotService:
             # Use Ollama if available (completely free & local)
             if self.use_ollama:
                 return self._get_ollama_advice(user_message, farmer_context, language)
-            
-            # Fallback to OpenAI if configured
-            if HAS_OPENAI:
-                return self._get_openai_advice(user_message, farmer_context, language)
-            
-            # Fallback to basic response
+            # No OpenAI fallback for a free/no-key setup
             return self._get_basic_advice(user_message, farmer_context)
             
         except Exception as e:

@@ -1,8 +1,10 @@
 """SMS Routes for handling incoming and outgoing messages"""
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from sqlalchemy import desc
 from pydantic import BaseModel
 from app.models.database import get_db
+from app.models.schemas import Message
 from app.services.sms_service import sms_service
 from app.services.chatbot_service import chatbot_service
 from app.services.farmer_service import farmer_service
@@ -19,7 +21,7 @@ class SMSRequest(BaseModel):
     """Request model for sending SMS"""
     phone_number: str
     message: str
-    language: str = "en"  # en, sn (Shona), nd (Ndebele)
+    language: str = "en"
 
 
 class WebhookData(BaseModel):
@@ -29,6 +31,14 @@ class WebhookData(BaseModel):
     Body: str
     MessageSid: str
     Timestamp: str
+
+
+class TranslateRequest(BaseModel):
+    """Request model for translating messages"""
+
+    message: str
+    target_language: str
+    source_language: str = "en"
 
 
 @router.post("/webhook")
@@ -64,7 +74,7 @@ async def incoming_sms_webhook(data: dict, db: Session = Depends(get_db)):
             farmer_language = "en"
         
         # Detect language of incoming message
-        detected_language = translation_service.detect_language(message_content)
+        detected_language = await translation_service.detect_language(message_content)
         
         # If detected language differs from farmer's preference, update it
         if detected_language != farmer_language:
@@ -80,17 +90,38 @@ async def incoming_sms_webhook(data: dict, db: Session = Depends(get_db)):
         
         # For weather-related queries, add real weather data
         if intent == "weather":
-            weather_data = weather_service.get_current_weather(0, 0)  # Would use actual coordinates
-            recommendations = weather_service.get_crop_recommendations(weather_data, farmer.crops.split(","))
+            latitude, longitude = weather_service.get_coordinates(farmer.location or "Harare, Zimbabwe")
+            weather_data = weather_service.get_current_weather(latitude, longitude)
+            recommendations = weather_service.get_crop_recommendations(
+                weather_data,
+                [c for c in (farmer.crops or "").split(",") if c.strip()]
+            )
             if recommendations:
                 recommendations_text = " | ".join(recommendations[:2])
                 # Translate recommendations to farmer's language
                 if farmer_language != "en":
-                    recommendations_text = translation_service.translate(recommendations_text, farmer_language, "en")
+                    recommendations_text = await translation_service.translate(recommendations_text, farmer_language, "en")
                 response_text += "\n" + recommendations_text
         
         # Send response via SMS
         sms_result = sms_service.send_sms(farmer_phone, response_text)
+
+        # Log incoming and outgoing messages
+        db.add(Message(
+            farmer_id=farmer.id,
+            phone_number=farmer_phone,
+            message_type="incoming",
+            content=message_content,
+            response=response_text,
+        ))
+        db.add(Message(
+            farmer_id=farmer.id,
+            phone_number=farmer_phone,
+            message_type="outgoing",
+            content=response_text,
+            response=None,
+        ))
+        db.commit()
         
         return {
             "status": "success",
@@ -122,16 +153,27 @@ async def send_sms(sms_request: SMSRequest, db: Session = Depends(get_db)):
         target_language = sms_request.language
         if target_language == "auto" and farmer:
             target_language = farmer.language if hasattr(farmer, 'language') else "en"
+        elif target_language == "auto":
+            target_language = "en"
         
         message = sms_request.message
         
         # Translate if needed
         if target_language != "en":
-            message = translation_service.translate(message, target_language, "en")
+            message = await translation_service.translate(message, target_language, "en")
         
         result = sms_service.send_sms(sms_request.phone_number, message)
         
         if result["status"] == "success":
+            if farmer:
+                db.add(Message(
+                    farmer_id=farmer.id,
+                    phone_number=sms_request.phone_number,
+                    message_type="outgoing",
+                    content=message,
+                    response=None,
+                ))
+                db.commit()
             return {
                 "status": "success",
                 "message_sid": result["sid"],
@@ -151,8 +193,31 @@ async def send_sms(sms_request: SMSRequest, db: Session = Depends(get_db)):
 @router.get("/messages/{farmer_id}")
 async def get_farmer_messages(farmer_id: int, db: Session = Depends(get_db)):
     """Get message history for a farmer"""
-    # Implementation would fetch messages from database
-    return {"farmer_id": farmer_id, "messages": []}
+    farmer = farmer_service.get_farmer_by_id(db, farmer_id)
+    if not farmer:
+        raise HTTPException(status_code=404, detail="Farmer not found")
+
+    messages = (
+        db.query(Message)
+        .filter(Message.farmer_id == farmer_id)
+        .order_by(desc(Message.created_at))
+        .limit(100)
+        .all()
+    )
+    return {
+        "farmer_id": farmer_id,
+        "messages": [
+            {
+                "id": msg.id,
+                "phone_number": msg.phone_number,
+                "message_type": msg.message_type,
+                "content": msg.content,
+                "response": msg.response,
+                "created_at": msg.created_at.isoformat() if msg.created_at else None,
+            }
+            for msg in messages
+        ],
+    }
 
 
 @router.get("/languages")
@@ -202,23 +267,27 @@ async def set_farmer_language(phone_number: str, language: str, db: Session = De
 
 
 @router.post("/translate")
-async def translate_message(message: str, target_language: str, source_language: str = "en"):
+async def translate_message(req: TranslateRequest):
     """
     Translate a message to target language (utility endpoint)
     
     Args:
-        message: Message to translate
-        target_language: Target language code (sn, nd)
-        source_language: Source language code (default: en)
+        req.message: Message to translate
+        req.target_language: Target language code (sn, nd)
+        req.source_language: Source language code (default: en)
     
     Returns:
         Translated message
     """
     try:
+        message = req.message
+        target_language = req.target_language
+        source_language = req.source_language
+
         if target_language not in ["en", "sn", "nd"]:
             raise HTTPException(status_code=400, detail="Unsupported language. Use 'en', 'sn', or 'nd'")
         
-        translated = translation_service.translate(message, target_language, source_language)
+        translated = await translation_service.translate(message, target_language, source_language)
         
         return {
             "original_message": message,

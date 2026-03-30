@@ -49,8 +49,8 @@ try:
     print(f'Status Code: {response.status_code}')
     result = response.json()
     print(f'✅ Translated to Shona:')
-    print(f'   Original: {result.get("original")}')
-    print(f'   Translated: {result.get("translated")}')
+    print(f'   Original: {result.get("original_message")}')
+    print(f'   Translated: {result.get("translated_message")}')
 except Exception as e:
     print(f'❌ Translation Error: {e}')
 

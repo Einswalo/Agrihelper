@@ -1,6 +1,6 @@
 """Language Translation Service"""
 from googletrans import Translator
-from typing import Optional
+import inspect
 import logging
 
 logger = logging.getLogger(__name__)
@@ -29,7 +29,7 @@ class TranslationService:
         self.translator = Translator()
         self.supported_languages = ["en", "sn", "nd"]
     
-    def translate(self, text: str, target_language: str, source_language: str = "en") -> str:
+    async def translate(self, text: str, target_language: str, source_language: str = "en") -> str:
         """
         Translate text to target language
         
@@ -54,7 +54,10 @@ class TranslationService:
                 return text
             
             result = self.translator.translate(text, src_language=source_lang, dest_language=target_lang)
-            translated_text = result['text'] if isinstance(result, dict) else result.text
+            # googletrans can return either a dict (sync) or a coroutine (async-like)
+            if inspect.isawaitable(result):
+                result = await result
+            translated_text = result['text'] if isinstance(result, dict) else getattr(result, "text", text)
             
             logger.info(f"Translated to {target_lang}: {text[:50]}...")
             return translated_text
@@ -63,7 +66,7 @@ class TranslationService:
             logger.error(f"Translation error: {str(e)}")
             return text
     
-    def detect_language(self, text: str) -> str:
+    async def detect_language(self, text: str) -> str:
         """
         Detect the language of input text
         
@@ -75,7 +78,9 @@ class TranslationService:
         """
         try:
             result = self.translator.detect(text)
-            detected = result['language'] if isinstance(result, dict) else result.language
+            if inspect.isawaitable(result):
+                result = await result
+            detected = result['language'] if isinstance(result, dict) else getattr(result, "language", None)
             
             # Map to our supported languages
             if detected in self.supported_languages:
